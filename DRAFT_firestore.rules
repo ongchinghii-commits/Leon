@@ -1,0 +1,272 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Primitives
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    // The app does not mandate email verification in standard setup easily, let's fall back to simple auth but 
+    // the guideline says "You MUST strictly mandate that the user is verified using request.auth.token.email_verified == true unless anonymous users supported." 
+    // But Google provider verified is fine. Let's use `request.auth.token.email_verified == true`.
+    
+    function isAdmin() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    
+    // Actually the remixed app setup just checks `role == 'admin'`, but the guidelines say 
+    // "never rely on client claims. You MUST explicitly look up roles using get() or exists() on a trusted database document."
+    // Let's use get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' OR if they are the bootstrapped admin.
+    // However, the rule explicitly specifies: exists(/databases/$(database)/documents/admins/$(request.auth.uid)) as the admin helper.
+    // I'll stick to a robust check.
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() <= 254 && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // ===============================================================
+    // Entity Blueprints
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+             data.keys().size() <= 10 && // Allow some optional fields
+             data.uid == request.auth.uid &&
+             data.email is string && data.email.size() <= 254 &&
+             data.role in ['user', 'admin'] &&
+             data.createdAt == request.time &&
+             data.get('displayName', '') is string &&
+             data.get('age', 0) is number &&
+             data.get('weight', 0) is number &&
+             data.get('height', 0) is number &&
+             data.get('points', 0) is number &&
+             data.get('goal', 'general-fitness') is string;
+    }
+
+    function isValidWorkout(data) {
+      return data.keys().hasAll(['userId', 'exerciseId', 'exerciseName', 'duration', 'accuracyScore', 'timestamp']) &&
+             data.keys().size() == 6 &&
+             data.userId == request.auth.uid &&
+             data.exerciseId is string && data.exerciseId.size() <= 128 &&
+             data.exerciseName is string && data.exerciseName.size() <= 128 &&
+             data.duration is number &&
+             data.accuracyScore is number &&
+             data.timestamp == request.time;
+    }
+
+    function isValidOutdoorActivity(data) {
+      return data.keys().hasAll(['userId', 'activityType', 'routeName', 'distance', 'pointsEarned', 'timestamp']) &&
+             data.keys().size() == 6 &&
+             data.userId == request.auth.uid &&
+             data.activityType is string && data.activityType.size() <= 128 &&
+             data.routeName is string && data.routeName.size() <= 256 &&
+             data.distance is number &&
+             data.pointsEarned is number &&
+             data.timestamp == request.time;
+    }
+
+    function isValidMeal(data) {
+      return data.keys().hasAll(['userId', 'foodName', 'calories', 'timestamp']) &&
+             data.keys().size() <= 7 &&
+             data.userId == request.auth.uid &&
+             data.foodName is string && data.foodName.size() <= 128 &&
+             data.calories is number &&
+             data.get('protein', 0) is number &&
+             data.get('carbs', 0) is number &&
+             data.get('fats', 0) is number &&
+             data.timestamp == request.time;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll(['userId', 'centerName', 'appointmentTime']) &&
+             data.keys().size() <= 4 &&
+             data.userId == request.auth.uid &&
+             data.centerName is string && data.centerName.size() <= 256 &&
+             data.appointmentTime is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['userId', 'plan', 'startDate', 'endDate', 'status']) &&
+             data.keys().size() == 5 &&
+             data.userId == request.auth.uid &&
+             data.plan in ['7-days', '1-month', '3-months', '6-months', '1-year'] &&
+             data.startDate is timestamp &&
+             data.endDate is timestamp &&
+             data.status in ['active', 'expired', 'cancelled'];
+    }
+
+    function isValidGroup(data) {
+      return data.keys().hasAll(['name', 'category', 'createdAt', 'createdBy']) &&
+             data.keys().size() <= 5 &&
+             data.name is string && data.name.size() <= 128 &&
+             data.category is string && data.category.size() <= 128 &&
+             data.createdBy == request.auth.uid &&
+             data.createdAt == request.time;
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['groupId', 'userId', 'userName', 'content', 'createdAt']) &&
+             data.keys().size() <= 6 &&
+             data.groupId is string && data.groupId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() <= 128 &&
+             data.content is string && data.content.size() <= 1000 &&
+             data.get('likes', 0) is number &&
+             data.createdAt == request.time;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['inviterId', 'inviteeEmail', 'createdAt']) &&
+             data.keys().size() <= 4 &&
+             data.inviterId == request.auth.uid &&
+             isValidEmail(data.inviteeEmail) &&
+             data.get('status', 'pending') is string &&
+             data.createdAt == request.time;
+    }
+
+    function isValidReward(data) {
+      return data.keys().hasAll(['name', 'description', 'costPoints']) &&
+             data.keys().size() <= 4 &&
+             data.name is string && data.name.size() <= 128 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.costPoints is number &&
+             data.get('voucherCode', '') is string && data.get('voucherCode', '').size() <= 128;
+    }
+
+    function isValidLiveStream(data) {
+      return data.keys().hasAll(['hostId', 'hostName', 'title', 'category', 'startedAt', 'isActive', 'viewerCount']) &&
+             data.keys().size() == 7 &&
+             data.hostId == request.auth.uid &&
+             data.hostName is string && data.hostName.size() <= 128 &&
+             data.title is string && data.title.size() <= 200 &&
+             data.category is string && data.category.size() <= 128 &&
+             data.startedAt == request.time &&
+             data.isActive is bool &&
+             data.viewerCount is number;
+    }
+
+    function isValidLiveChatMessage(data) {
+      return data.keys().hasAll(['userId', 'userName', 'content', 'timestamp']) &&
+             data.keys().size() == 4 &&
+             data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() <= 128 &&
+             data.content is string && data.content.size() <= 500 &&
+             data.timestamp == request.time;
+    }
+
+    // ===============================================================
+    // Master Gates & Updates
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && isValidId(userId); // Minimal social reading
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUser(incoming()) && incoming().role == 'user';
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUser(incoming()) &&
+                    incoming().uid == existing().uid && 
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().role == existing().role &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'age', 'weight', 'height', 'points', 'goal']);
+    }
+
+    match /users/{userId}/workouts/{workoutId} {
+      allow read: if isOwner(userId) && isValidId(userId) && isValidId(workoutId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(workoutId) && isValidWorkout(incoming());
+      allow update: if false; // Immutable after creation
+      allow delete: if false; // Immutable
+    }
+
+    match /users/{userId}/outdoor_activities/{activityId} {
+      allow read: if isOwner(userId) && isValidId(userId) && isValidId(activityId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(activityId) && isValidOutdoorActivity(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /users/{userId}/meals/{mealId} {
+      allow read: if isOwner(userId) && isValidId(userId) && isValidId(mealId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(mealId) && isValidMeal(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /users/{userId}/bookings/{bookingId} {
+      allow read: if isOwner(userId) && isValidId(userId) && isValidId(bookingId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(bookingId) && isValidBooking(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /users/{userId}/subscriptions/{subId} {
+      allow read: if isOwner(userId) && isValidId(userId) && isValidId(subId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(subId) && isValidSubscription(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if isAuthenticated() && isValidId(groupId);
+      allow create: if isAuthenticated() && isValidId(groupId) && isValidGroup(incoming());
+      allow update: if false; // Not fully needed
+      allow delete: if isAuthenticated() && isValidId(groupId) && existing().createdBy == request.auth.uid;
+      
+      match /posts/{postId} {
+        allow read: if isAuthenticated() && isValidId(groupId) && isValidId(postId);
+        allow create: if isAuthenticated() && isValidId(groupId) && isValidId(postId) &&
+                      isValidPost(incoming()) && incoming().groupId == groupId;
+        allow update: if isAuthenticated() && isValidId(groupId) && isValidId(postId) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
+                      existing().groupId == incoming().groupId &&
+                      existing().userId == incoming().userId;
+        allow delete: if isAuthenticated() && isValidId(groupId) && isValidId(postId) && existing().userId == request.auth.uid;
+      }
+    }
+
+    match /invites/{inviteId} {
+      allow read: if isAuthenticated() && isValidId(inviteId) && existing().inviterId == request.auth.uid;
+      allow create: if isAuthenticated() && isValidId(inviteId) && isValidInvite(incoming());
+      allow update: if false; // Invites should be processed by a backend webhook or Admin only
+      allow delete: if false;
+    }
+
+    match /rewards/{rewardId} {
+      allow read: if isAuthenticated() && isValidId(rewardId);
+      allow create, update, delete: if isAdmin() && isValidId(rewardId);
+    }
+
+    match /livestreams/{streamId} {
+      allow read: if isAuthenticated() && isValidId(streamId);
+      allow create: if isAuthenticated() && isValidId(streamId) && isValidLiveStream(incoming());
+      allow update: if isAuthenticated() && isValidId(streamId) &&
+                    incoming().hostId == existing().hostId &&
+                    incoming().startedAt == existing().startedAt &&
+                    ((isOwner(existing().hostId) && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'title', 'category', 'viewerCount'])) ||
+                     (!isOwner(existing().hostId) && incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount'])));
+      
+      match /chat/{messageId} {
+         allow read: if isAuthenticated() && isValidId(streamId) && isValidId(messageId);
+         allow create: if isAuthenticated() && isValidId(streamId) && isValidId(messageId) && isValidLiveChatMessage(incoming());
+         allow update, delete: if false;
+      }
+    }
+  }
+}
